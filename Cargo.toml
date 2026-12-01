@@ -27,7 +27,7 @@ ureq = { version = "2.10", default-features = false, features = ["tls"] }
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
-md5 = "0.7"
+md5 = "0.8"
 quick-xml = { version = "0.37", features = ["serialize"] }
 toml = "1.2"
 url = "2.5"
