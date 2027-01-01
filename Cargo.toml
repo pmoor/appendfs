@@ -22,7 +22,7 @@ argon2 = "0.6"
 rpassword = "7.3"
 zeroize = { version = "1.8", features = ["derive"] }
 rand = "0.8"
-zstd = "0.13"
+zstd = "0.14"
 ureq = { version = "2.10", default-features = false, features = ["tls"] }
 sha2 = "0.10"
 hmac = "0.12"
