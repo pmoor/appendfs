@@ -1,7 +1,6 @@
 use crate::remote::sigv4::SigV4Signer;
 use crate::remote::{RemoteObject, RemoteStore};
-use quick_xml::events::Event;
-use quick_xml::reader::Reader as XmlReader;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::time::Duration;
@@ -191,31 +190,7 @@ impl S3RemoteStore {
         let _ = reader.read_to_string(&mut body);
 
         // Try extracting <Code> and <Message> from S3 error XML
-        let mut code = String::new();
-        let mut message = String::new();
-        let mut in_code = false;
-        let mut in_message = false;
-
-        let mut xml = XmlReader::from_str(&body);
-        let mut buf = Vec::new();
-        while let Ok(event) = xml.read_event_into(&mut buf) {
-            match event {
-                Event::Start(e) if e.name().as_ref() == b"Code" => in_code = true,
-                Event::End(e) if e.name().as_ref() == b"Code" => in_code = false,
-                Event::Start(e) if e.name().as_ref() == b"Message" => in_message = true,
-                Event::End(e) if e.name().as_ref() == b"Message" => in_message = false,
-                Event::Text(t) => {
-                    if in_code {
-                        code = t.unescape().unwrap_or_default().to_string();
-                    } else if in_message {
-                        message = t.unescape().unwrap_or_default().to_string();
-                    }
-                }
-                Event::Eof => break,
-                _ => {}
-            }
-            buf.clear();
-        }
+        let S3ErrorXml { code, message } = quick_xml::de::from_str(&body).unwrap_or_default();
 
         let kind = match status {
             404 => io::ErrorKind::NotFound,
@@ -266,7 +241,7 @@ impl RemoteStore for S3RemoteStore {
             let mut xml_str = String::new();
             reader.read_to_string(&mut xml_str)?;
 
-            let (page_objects, next_token) = parse_list_objects_v2_page(&xml_str, &self.prefix);
+            let (page_objects, next_token) = parse_list_objects_v2_page(&xml_str, &self.prefix)?;
             results.extend(page_objects);
             continuation_token = next_token;
             if continuation_token.is_none() {
@@ -395,75 +370,62 @@ impl RemoteStore for S3RemoteStore {
     }
 }
 
-fn parse_list_objects_v2_page(xml_str: &str, global_prefix: &str) -> (Vec<RemoteObject>, Option<String>) {
-    let mut xml = XmlReader::from_str(xml_str);
-    let mut buf = Vec::new();
-    let mut results = Vec::new();
+#[derive(Deserialize, Default)]
+struct S3ErrorXml {
+    #[serde(rename = "Code", default)]
+    code: String,
+    #[serde(rename = "Message", default)]
+    message: String,
+}
 
-    let mut current_tag = Vec::new();
-    let mut in_contents = false;
+#[derive(Deserialize, Default)]
+struct ListBucketResult {
+    #[serde(rename = "IsTruncated", default)]
+    is_truncated: String,
+    #[serde(rename = "NextContinuationToken", default)]
+    next_continuation_token: Option<String>,
+    #[serde(rename = "Contents", default)]
+    contents: Vec<ContentsXml>,
+}
 
-    let mut cur_key = String::new();
-    let mut cur_size = 0u64;
-    let mut cur_etag = String::new();
-    let mut cur_storage_class = None;
-    let mut is_truncated = false;
-    let mut next_token = String::new();
+#[derive(Deserialize)]
+struct ContentsXml {
+    #[serde(rename = "Key")]
+    key: String,
+    #[serde(rename = "Size", default)]
+    size: u64,
+    #[serde(rename = "ETag", default)]
+    etag: String,
+    #[serde(rename = "StorageClass", default)]
+    storage_class: Option<String>,
+}
 
-    while let Ok(event) = xml.read_event_into(&mut buf) {
-        match event {
-            Event::Start(e) => {
-                let qname = e.name();
-                let name = qname.as_ref();
-                if name == b"Contents" {
-                    in_contents = true;
-                    cur_key.clear();
-                    cur_size = 0;
-                    cur_etag.clear();
-                    cur_storage_class = None;
-                }
-                current_tag.clear();
-                current_tag.extend_from_slice(name);
+fn parse_list_objects_v2_page(xml_str: &str, global_prefix: &str) -> io::Result<(Vec<RemoteObject>, Option<String>)> {
+    let parsed: ListBucketResult = quick_xml::de::from_str(xml_str)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("invalid S3 list XML: {e}")))?;
+
+    let results = parsed
+        .contents
+        .into_iter()
+        .map(|entry| {
+            let rel_key = entry.key.strip_prefix(global_prefix).unwrap_or(&entry.key).to_string();
+            RemoteObject {
+                key: rel_key,
+                size: entry.size,
+                etag: Some(entry.etag.trim_matches('"').to_string()),
+                last_modified: None,
+                storage_class: entry.storage_class.filter(|s| !s.is_empty()),
             }
-            Event::End(e) => {
-                if e.name().as_ref() == b"Contents" {
-                    in_contents = false;
-                    let rel_key = cur_key.strip_prefix(global_prefix).unwrap_or(&cur_key).to_string();
-                    results.push(RemoteObject {
-                        key: rel_key,
-                        size: cur_size,
-                        etag: Some(cur_etag.trim_matches('"').to_string()),
-                        last_modified: None,
-                        storage_class: cur_storage_class.take(),
-                    });
-                }
-                current_tag.clear();
-            }
-            Event::Text(t) => {
-                let text = t.unescape().unwrap_or_default();
-                match current_tag.as_slice() {
-                    b"Key" if in_contents => cur_key = text.to_string(),
-                    b"Size" if in_contents => cur_size = text.parse().unwrap_or(0),
-                    b"ETag" if in_contents => cur_etag = text.to_string(),
-                    b"StorageClass" if in_contents => cur_storage_class = Some(text.to_string()),
-                    b"IsTruncated" => is_truncated = text.eq_ignore_ascii_case("true"),
-                    b"NextContinuationToken" => next_token = text.to_string(),
-                    _ => {}
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-        buf.clear();
-    }
+        })
+        .collect();
 
-    let next_continuation = if is_truncated && !next_token.is_empty() {
-        Some(next_token)
+    let next_continuation = if parsed.is_truncated.trim().eq_ignore_ascii_case("true") {
+        parsed.next_continuation_token.filter(|s| !s.is_empty())
     } else {
         None
     };
 
-    (results, next_continuation)
+    Ok((results, next_continuation))
 }
 
 fn days_to_date(days_since_epoch: u64) -> (u64, u64, u64) {
@@ -716,7 +678,7 @@ mod tests {
     </Contents>
 </ListBucketResult>"#;
 
-        let (objects, next_token) = parse_list_objects_v2_page(xml, "vol1/");
+        let (objects, next_token) = parse_list_objects_v2_page(xml, "vol1/").unwrap();
         assert_eq!(next_token.as_deref(), Some("token12345"));
         assert_eq!(objects.len(), 2);
 
@@ -729,5 +691,62 @@ mod tests {
         assert_eq!(objects[1].size, 512);
         assert_eq!(objects[1].etag.as_deref(), Some("def456etag"));
         assert_eq!(objects[1].storage_class, None);
+    }
+
+    #[test]
+    fn test_parse_list_objects_v2_page_unescapes_entities() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+    <IsTruncated>false</IsTruncated>
+    <Contents>
+        <Key>vol1/a&amp;b&lt;c&gt;&#46;log</Key>
+        <Size>42</Size>
+        <ETag>&quot;abc123&quot;</ETag>
+    </Contents>
+</ListBucketResult>"#;
+
+        let (objects, next_token) = parse_list_objects_v2_page(xml, "vol1/").unwrap();
+        assert_eq!(next_token, None);
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].key, "a&b<c>.log");
+        assert_eq!(objects[0].size, 42);
+        assert_eq!(objects[0].etag.as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn test_parse_list_objects_v2_page_rejects_malformed_xml() {
+        let err = parse_list_objects_v2_page("<ListBucketResult><Contents>", "vol1/").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn test_parse_s3_error_xml_unescapes_entities_and_defaults_on_invalid() {
+        let xml = r#"<Error><Code>AccessDenied</Code><Message>a &amp; b&#46;</Message></Error>"#;
+        let parsed: S3ErrorXml = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!(parsed.code, "AccessDenied");
+        assert_eq!(parsed.message, "a & b.");
+
+        let fallback: S3ErrorXml = quick_xml::de::from_str("502 Bad Gateway").unwrap_or_default();
+        assert_eq!(fallback.code, "");
+        assert_eq!(fallback.message, "");
+    }
+
+    #[test]
+    fn test_parse_list_objects_v2_page_filters_empty_storage_class_and_case_insensitive_truncated() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+    <IsTruncated>True</IsTruncated>
+    <NextContinuationToken>tok</NextContinuationToken>
+    <Contents>
+        <Key>vol1/a</Key>
+        <Size>1</Size>
+        <ETag>"e"</ETag>
+        <StorageClass></StorageClass>
+    </Contents>
+</ListBucketResult>"#;
+
+        let (objects, next_token) = parse_list_objects_v2_page(xml, "vol1/").unwrap();
+        assert_eq!(next_token.as_deref(), Some("tok"));
+        assert_eq!(objects[0].storage_class, None);
     }
 }
