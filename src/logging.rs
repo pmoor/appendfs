@@ -30,7 +30,7 @@
 //! Logging never takes the filesystem down: if the file cannot be opened or written, the
 //! mount continues and the records are dropped.
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -57,17 +57,17 @@ pub fn log_directory(log_dir: &Path) -> PathBuf {
 ///
 /// The name carries no offset, so the hour repeated when daylight saving ends sorts out of
 /// order. The first record inside the file does carry one.
-pub fn log_file_name(started: &Zoned) -> String {
+pub fn log_file_name(started: &ZonedDateTime) -> String {
     started.strftime("appendfs-%Y%m%d-%H%M%S.%3f.log").to_string()
 }
 
 /// The log file for a run starting at `started`.
-pub fn log_file_path(log_dir: &Path, started: &Zoned) -> PathBuf {
+pub fn log_file_path(log_dir: &Path, started: &ZonedDateTime) -> PathBuf {
     log_directory(log_dir).join(log_file_name(started))
 }
 
 /// A record's timestamp: RFC 3339 to the millisecond, with its UTC offset.
-fn record_timestamp(now: &Zoned) -> String {
+fn record_timestamp(now: &ZonedDateTime) -> String {
     now.strftime("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
 }
 
@@ -123,7 +123,7 @@ pub fn init(path: &Path, level: &str) -> Option<PathBuf> {
     let tz = TimeZone::system();
     // env_logger's own layout, but in local time: its built-in timestamps are UTC only.
     builder.format(move |buf, record| {
-        let now = Zoned::new(jiff::Timestamp::now(), tz.clone());
+        let now = ZonedDateTime::new(jiff::Timestamp::now(), tz.clone());
         writeln!(
             buf,
             "[{} {:<5} {}] {}",
@@ -154,7 +154,7 @@ pub fn init(path: &Path, level: &str) -> Option<PathBuf> {
 /// Canonicalized because `fuse_daemonize` chdirs to `/` shortly after a mount sets this up.
 pub fn run_log_path(log_dir: &Path) -> PathBuf {
     let root = fs::canonicalize(log_dir).unwrap_or_else(|_| log_dir.to_path_buf());
-    log_file_path(&root, &Zoned::now())
+    log_file_path(&root, &ZonedDateTime::now())
 }
 
 /// Resolves a requested log destination (from `--log-path`) into a concrete log file path.
@@ -163,7 +163,7 @@ pub fn run_log_path(log_dir: &Path) -> PathBuf {
 /// a directory (ends with a directory separator, or its last component is `.` or `..`),
 /// a timestamped log file (`appendfs-<YYYYMMDD>-<HHMMSS>.<mmm>.log`) is placed directly inside it.
 /// Otherwise, `path` is treated as the exact log file destination.
-pub fn resolve_log_path(path: &Path, started: &Zoned) -> PathBuf {
+pub fn resolve_log_path(path: &Path, started: &ZonedDateTime) -> PathBuf {
     let is_dir = path.is_dir() || {
         let raw = path.as_os_str().as_encoded_bytes();
         raw.ends_with(b"/")
@@ -230,11 +230,11 @@ mod tests {
     use std::time::Duration;
 
     /// 2025-12-17 19:33:20.042 UTC, as seen from a zone `offset_hours` east of it.
-    fn started_at(offset_hours: i8) -> Zoned {
+    fn started_at(offset_hours: i8) -> ZonedDateTime {
         let tz = TimeZone::fixed(jiff::tz::offset(offset_hours));
         jiff::Timestamp::from_millisecond(1_766_000_000_042)
             .unwrap()
-            .to_zoned(tz)
+            .to_zoned_datetime(tz)
     }
 
     #[test]
@@ -324,7 +324,7 @@ mod tests {
         // file: `list_files` is non-recursive and file-only, so a subdirectory is invisible.
         let dir = tempfile::tempdir().unwrap();
         let storage = crate::storage::OsStorage::new(dir.path());
-        let path = log_file_path(dir.path(), &Zoned::now());
+        let path = log_file_path(dir.path(), &ZonedDateTime::now());
 
         let mut sink = LogSink::create(&path).unwrap();
         sink.write_all(b"a log record\n").unwrap();
@@ -364,7 +364,7 @@ mod tests {
     fn test_writes_keep_succeeding_after_the_file_is_lost() {
         // A filesystem must not fail because its log file did.
         let dir = tempfile::tempdir().unwrap();
-        let path = log_file_path(dir.path(), &Zoned::now());
+        let path = log_file_path(dir.path(), &ZonedDateTime::now());
         let mut sink = LogSink::create(&path).unwrap();
         sink.write_all(b"before\n").unwrap();
         sink.file = None;

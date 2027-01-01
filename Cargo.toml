@@ -33,7 +33,7 @@ toml = "1.2"
 url = "2.5"
 base64 = "0.23"
 tempfile = "3.8"
-jiff = "0.2"
+jiff = "1.0"
 
 [lints.rust]
 # `unsafe` belongs in the FFI layer (src/shim.rs), which opts back in. Anything else that

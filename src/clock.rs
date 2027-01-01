@@ -88,7 +88,7 @@ pub fn format_local_civil_time(time: SystemTime) -> String {
     let (secs, nsecs) = system_time_to_unix(time);
     match jiff::Timestamp::try_from(time) {
         Ok(ts) => {
-            let zoned = ts.to_zoned(jiff::tz::TimeZone::system());
+            let zoned = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
             format!("{}.{:09}s ({})", secs, nsecs, zoned.strftime("%Y-%m-%d %H:%M:%S"))
         }
         Err(_) => format!("{}.{:09}s (unknown time)", secs, nsecs),
@@ -100,7 +100,7 @@ pub fn format_utc_civil_time(time: SystemTime) -> String {
     let (secs, nsecs) = system_time_to_unix(time);
     match jiff::Timestamp::try_from(time) {
         Ok(ts) => {
-            let zoned = ts.to_zoned(jiff::tz::TimeZone::UTC);
+            let zoned = ts.to_zoned_datetime(jiff::tz::TimeZone::UTC);
             format!("{}.{:09}s ({} UTC)", secs, nsecs, zoned.strftime("%Y-%m-%d %H:%M:%S"))
         }
         Err(_) => format!("{}.{:09}s (unknown time)", secs, nsecs),
@@ -119,22 +119,24 @@ pub fn parse_timestamp(input: &str) -> Result<SystemTime, String> {
     }
 
     if let Ok(ts) = trimmed.parse::<jiff::Timestamp>() {
-        return Ok(SystemTime::from(ts));
+        return SystemTime::try_from(ts).map_err(|e| format!("Timestamp out of range '{}': {}", input, e));
     }
 
     let without_z = trimmed.trim_end_matches('Z');
     if let Ok(dt) = without_z.parse::<jiff::civil::DateTime>()
-        && let Ok(zoned) = dt.to_zoned(jiff::tz::TimeZone::UTC)
+        && let Ok(zoned) = dt.to_zoned_datetime(jiff::tz::TimeZone::UTC)
     {
-        return Ok(SystemTime::from(zoned.timestamp()));
+        return SystemTime::try_from(zoned.timestamp())
+            .map_err(|e| format!("Timestamp out of range '{}': {}", input, e));
     }
 
     if let Ok(date) = without_z.parse::<jiff::civil::Date>()
         && let Ok(zoned) = date
             .to_datetime(jiff::civil::Time::midnight())
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
     {
-        return Ok(SystemTime::from(zoned.timestamp()));
+        return SystemTime::try_from(zoned.timestamp())
+            .map_err(|e| format!("Timestamp out of range '{}': {}", input, e));
     }
 
     Err(format!(
