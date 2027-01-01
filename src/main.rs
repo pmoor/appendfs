@@ -143,7 +143,7 @@ fn main() {
 /// Points logging at a file, and says where, since a backgrounded mount leaves no other
 /// trace of it.
 fn init_logging(cli: &Cli) {
-    let started = jiff::Zoned::now();
+    let started = jiff::ZonedDateTime::now();
     let Some(path) = cli
         .log_path
         .as_deref()
