@@ -31,7 +31,7 @@ md5 = "0.8"
 quick-xml = { version = "0.37", features = ["serialize"] }
 toml = "1.2"
 url = "2.5"
-base64 = "0.22"
+base64 = "0.23"
 tempfile = "3.8"
 jiff = "0.2"
 
